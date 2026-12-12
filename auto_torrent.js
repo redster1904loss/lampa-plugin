@@ -2,6 +2,8 @@
     'use strict';
 
     var MAX_SIZE_BYTES = 10 * 1024 * 1024 * 1024; // Лимит 10 ГБ
+    var autoSelectPending = false;
+    var autoSelectIsSerial = false;
 
     var TOP_STUDIOS = [
         'дубляж', 'лицензия', 'пифагор', 'red head sound', 'rhs', 'мосфильм', 'невафильм',
@@ -38,13 +40,11 @@
         return score;
     }
 
-    function filterAndRank(results, targetQuality, isSerial) {
-        if (!results || !results.length) return [];
-
-        var filtered = results.filter(function (item) {
-            var title = (item.Title || item.title || '').toLowerCase();
-            var size = item.Size || item.size || 0;
-            var seeders = item.Seeders || item.sid || item.seeders || 0;
+    function filterAndRank(items, targetQuality, isSerial) {
+        var filtered = items.filter(function (obj) {
+            var title = (obj.title || '').toLowerCase();
+            var size = obj.size || 0;
+            var seeders = obj.seeders || 0;
 
             if (size <= 0 || size > MAX_SIZE_BYTES) return false;
             if (seeders < 2) return false;
@@ -52,11 +52,9 @@
             if (!hasRussianAudio(title)) return false;
 
             if (targetQuality === 1080) {
-                var is1080 = /1080p|1080i|fhd|full\s?hd/.test(title) || item.Quality === 1080 || item.quality === 1080;
-                if (!is1080) return false;
+                if (!/1080p|1080i|fhd|full\s?hd/.test(title)) return false;
             } else if (targetQuality === 720) {
-                var is720 = /720p|\bhd\b|hdrip|web-dl\s?720/.test(title) || item.Quality === 720 || item.quality === 720;
-                if (!is720) return false;
+                if (!/720p|\bhd\b|hdrip|web-dl\s?720/.test(title)) return false;
             }
 
             if (isSerial && /\bs\d{1,2}e\d{1,2}\b|\b\d{1,2}\s?серия\b/.test(title) && !/сезон|season|01-\d{2}|1-\d{2}/.test(title)) {
@@ -67,92 +65,100 @@
         });
 
         filtered.sort(function (a, b) {
-            var titleA = a.Title || a.title || '';
-            var titleB = b.Title || b.title || '';
-            var sidA = a.Seeders || a.sid || a.seeders || 0;
-            var sidB = b.Seeders || b.sid || b.seeders || 0;
-
-            var scoreA = getStudioScore(titleA) + Math.min(sidA, 100) * 0.5;
-            var scoreB = getStudioScore(titleB) + Math.min(sidB, 100) * 0.5;
+            var scoreA = getStudioScore(a.title) + Math.min(a.seeders, 100) * 0.5;
+            var scoreB = getStudioScore(b.title) + Math.min(b.seeders, 100) * 0.5;
             return scoreB - scoreA;
         });
 
         return filtered;
     }
 
-    function processResults(rawResults, movie, isSerial) {
-        var bestList = filterAndRank(rawResults, 1080, isSerial);
-        var chosenQuality = '1080p';
+    function parseSizeBytes(text) {
+        var match = text.match(/([\d.,]+)\s*(gb|гб|mb|мб|tb|тб)/i);
+        if (!match) return 0;
+        var val = parseFloat(match[1].replace(',', '.'));
+        var unit = match[2].toLowerCase();
+        if (unit === 'tb' || unit === 'тб') return val * 1024 * 1024 * 1024 * 1024;
+        if (unit === 'gb' || unit === 'гб') return val * 1024 * 1024 * 1024;
+        if (unit === 'mb' || unit === 'мб') return val * 1024 * 1024;
+        return 0;
+    }
+
+    function parseSeeders(text) {
+        // Ищем число раздающих в блоке метаданных карточки торрента
+        var match = text.match(/(?:раздают|сиды|seeders|сидов)[:\s]*(\d+)/i);
+        if (match) return parseInt(match[1], 10);
+        return 5; // Базовое значение, если текст оформлен иконкой
+    }
+
+    function tryClickBestTorrent(render) {
+        var domItems = render.find('.torrent-item');
+        if (!domItems.length) return false;
+
+        var parsed = [];
+        domItems.each(function () {
+            var el = $(this);
+            var fullText = el.text() || '';
+            var titleText = el.find('.torrent-item__title').text() || fullText;
+            var sizeText = el.find('.torrent-item__size').text() || fullText;
+            var seedsText = el.find('.torrent-item__seeds').text() || fullText;
+
+            var seedsNum = parseInt(seedsText.replace(/\D/g, ''), 10);
+            if (isNaN(seedsNum)) seedsNum = parseSeeders(fullText);
+
+            parsed.push({
+                element: el,
+                title: titleText.trim(),
+                size: parseSizeBytes(sizeText),
+                seeders: seedsNum
+            });
+        });
+
+        var bestList = filterAndRank(parsed, 1080, autoSelectIsSerial);
+        var qualityLabel = '1080p';
 
         if (!bestList.length) {
-            bestList = filterAndRank(rawResults, 720, isSerial);
-            chosenQuality = '720p (резерв)';
+            bestList = filterAndRank(parsed, 720, autoSelectIsSerial);
+            qualityLabel = '720p (резерв)';
         }
 
         if (!bestList.length) {
-            Lampa.Noty.show('Подходящих раздач (1080p/720p до 10 ГБ) не найдено');
-            return;
+            Lampa.Noty.show('Подходящих раздач (1080p/720p до 10 ГБ) не найдено — выберите вручную');
+            return true;
         }
 
         var best = bestList[0];
-        var magnet = best.MagnetUri || best.magnet || best.Link || best.link;
-        var bestTitle = best.Title || best.title || movie.title || movie.name || '';
-        var bestSize = best.Size || best.size || 0;
-        var bestSeeds = best.Seeders || best.sid || best.seeders || 0;
+        var sizeGb = (best.size / (1024 * 1024 * 1024)).toFixed(2);
+        Lampa.Noty.show('Выбрано [' + qualityLabel + ']: ' + sizeGb + ' ГБ | Сидов: ' + best.seeders);
 
-        if (!magnet) {
-            Lampa.Noty.show('Ошибка: у раздачи нет magnet-ссылки');
-            return;
-        }
+        // Штатный клик по элементу списка Lampa (полностью исключает вылеты)
+        setTimeout(function () {
+            best.element.trigger('hover:enter');
+        }, 250);
 
-        var sizeGb = (bestSize / (1024 * 1024 * 1024)).toFixed(2);
-        Lampa.Noty.show('Запуск [' + chosenQuality + ']: ' + sizeGb + ' ГБ | Сидов: ' + bestSeeds);
-
-        var torrentElement = {
-            Title: bestTitle,
-            MagnetUri: magnet,
-            Link: magnet,
-            Size: bestSize,
-            Seeders: bestSeeds,
-            Tracker: best.Tracker || best.tracker || 'JacRed',
-            size: sizeGb + ' GB',
-            sid: bestSeeds,
-            pir: best.Peers || best.pir || 0
-        };
-
-        try {
-            Lampa.Torrent.start(torrentElement, movie);
-        } catch (err) {
-            Lampa.Noty.show('Ошибка запуска торрента: ' + err.message);
-        }
+        return true;
     }
 
-    function searchAndPlay(movie) {
-        var isSerial = Boolean(movie.name || movie.first_air_date || movie.number_of_seasons);
+    function openAndAutoSelect(movie) {
+        autoSelectPending = true;
+        autoSelectIsSerial = Boolean(movie.name || movie.first_air_date || movie.number_of_seasons);
+
         var title = movie.title || movie.name || '';
         var year = (movie.release_date || movie.first_air_date || '').slice(0, 4);
-        var searchQuery = title + (isSerial ? ' сезон 1' : (year ? ' ' + year : ''));
+        var searchQuery = title + (autoSelectIsSerial ? ' сезон 1' : (year ? ' ' + year : ''));
 
-        Lampa.Noty.show('Поиск лучшей раздачи (1080p, рус. студия)...');
+        Lampa.Noty.show('Открываем список и выбираем лучший 1080p...');
 
-        if (Lampa.Parser && typeof Lampa.Parser.get === 'function') {
-            Lampa.Parser.get({
-                search: searchQuery,
-                movie: movie,
-                page: 1
-            }, function (data) {
-                var results = (data && data.Results) ? data.Results : (Array.isArray(data) ? data : []);
-                if (!results.length) {
-                    Lampa.Noty.show('Парсер вернул пустой список');
-                    return;
-                }
-                processResults(results, movie, isSerial);
-            }, function () {
-                Lampa.Noty.show('Ошибка встроенного парсера Lampa');
-            });
-        } else {
-            Lampa.Noty.show('Модуль Lampa.Parser не найден');
-        }
+        // Открываем стандартную активность торрентов Lampa
+        Lampa.Activity.push({
+            url: '',
+            title: 'Торренты',
+            component: 'torrents',
+            search: searchQuery,
+            search_one: title,
+            movie: movie,
+            page: 1
+        });
     }
 
     function addButton(render, movie) {
@@ -167,18 +173,43 @@
         '</div>');
 
         btn.on('hover:enter click', function () {
-            searchAndPlay(movie);
+            openAndAutoSelect(movie);
         });
 
         buttonsContainer.prepend(btn);
     }
 
     function startPlugin() {
+        // 1. Добавляем кнопку в карточку фильма
         Lampa.Listener.follow('full', function (e) {
             if (e.type === 'complite' || e.type === 'complete') {
                 var render = e.object.activity.render();
                 var movie = e.data.movie;
                 addButton(render, movie);
+            }
+        });
+
+        // 2. Отслеживаем загрузку списка торрентов и делаем автовыбор
+        Lampa.Listener.follow('activity', function (e) {
+            if (e.type === 'start' && e.component === 'torrents' && autoSelectPending) {
+                var render = e.object.activity.render();
+                var attempts = 0;
+
+                var waitTimer = setInterval(function () {
+                    attempts++;
+                    if (!autoSelectPending) {
+                        clearInterval(waitTimer);
+                        return;
+                    }
+
+                    if (tryClickBestTorrent(render)) {
+                        autoSelectPending = false;
+                        clearInterval(waitTimer);
+                    } else if (attempts > 40) { // Таймаут 12 секунд
+                        autoSelectPending = false;
+                        clearInterval(waitTimer);
+                    }
+                }, 300);
             }
         });
     }
