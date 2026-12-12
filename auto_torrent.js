@@ -3,7 +3,6 @@
 
     var MAX_SIZE_BYTES = 10 * 1024 * 1024 * 1024; // Лимит 10 ГБ
 
-    // Приоритетные студии и типы озвучки (в порядке убывания приоритета)
     var TOP_STUDIOS = [
         'дубляж', 'лицензия', 'пифагор', 'red head sound', 'rhs', 'мосфильм', 'невафильм',
         'lostfilm', 'hdrezka', 'кубик в кубе', 'newstudio', 'alexfilm', 'jaskier',
@@ -11,7 +10,6 @@
     ];
 
     function getParserUrl() {
-        // Берем активный URL из настроек Lampa (в т.ч. от плагина ByLampa JacRed)
         var url = Lampa.Storage.field('jackett_url') || 'jac.red';
         if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
         return url.replace(/\/$/, '');
@@ -21,13 +19,11 @@
         return Lampa.Storage.field('jackett_key') || '';
     }
 
-    function hasRussianAudio(title, tracker) {
+    function hasRussianAudio(title) {
         var t = title.toLowerCase();
-        // Исключаем явно только иностранные релизы без русского языка
         if (/\b(eng|original|оригинал|no rus|без перевода)\b/.test(t) && !/\b(rus|рус|дубляж|mvo|dvo|avo)\b/.test(t)) {
             return false;
         }
-        // На публичных JacRed почти все раздачи с русским, но проверяем маркеры озвучки
         return true;
     }
 
@@ -35,20 +31,17 @@
         var t = title.toLowerCase();
         var score = 0;
 
-        // Бонус за официальный дубляж и многоголоску
         if (/дубляж|лицензия|\bдб\b|\bdub\b/.test(t)) score += 50;
         else if (/многоголос|\bmvo\b|\bпм\b/.test(t)) score += 30;
         else if (/двухголос|\bdvo\b/.test(t)) score += 15;
 
-        // Бонус за известные студии
         for (var i = 0; i < TOP_STUDIOS.length; i++) {
             if (t.indexOf(TOP_STUDIOS[i]) !== -1) {
-                score += (40 - i); // Чем выше студия в списке, тем больше баллов
+                score += (40 - i);
                 break;
             }
         }
 
-        // Штраф за одноголосый перевод или рекламу (1xbet и т.п.), если есть альтернативы
         if (/одноголос|\bavo\b/.test(t)) score -= 10;
         if (/1xbet|azino|ставка|букмекер/.test(t)) score -= 40;
 
@@ -64,11 +57,10 @@
             var seeders = item.Seeders || 0;
 
             if (size <= 0 || size > MAX_SIZE_BYTES) return false;
-            if (seeders < 2) return false; // Минимум 2 сида, чтобы не зависло
+            if (seeders < 2) return false;
             if (/camrip|\bts\b|telesync|telecine|screener|\bscr\b/.test(title)) return false;
-            if (!hasRussianAudio(title, item.Tracker)) return false;
+            if (!hasRussianAudio(title)) return false;
 
-            // Проверка качества
             if (targetQuality === 1080) {
                 var is1080 = /1080p|1080i|fhd|full\s?hd/.test(title) || item.Quality === 1080;
                 if (!is1080) return false;
@@ -77,7 +69,6 @@
                 if (!is720) return false;
             }
 
-            // Для сериалов отсеиваем одиночные серии, если есть полные сезоны (если файл > 1.5 ГБ)
             if (isSerial && /\bs\d{1,2}e\d{1,2}\b|\b\d{1,2}\s?серия\b/.test(title) && !/сезон|season|01-\d{2}|1-\d{2}/.test(title)) {
                 return false;
             }
@@ -85,7 +76,6 @@
             return true;
         });
 
-        // Сортируем по комбинации: рейтинг студии/озвучки + количество сидов
         filtered.sort(function (a, b) {
             var scoreA = getStudioScore(a.Title || '') + Math.min((a.Seeders || 0), 100) * 0.5;
             var scoreB = getStudioScore(b.Title || '') + Math.min((b.Seeders || 0), 100) * 0.5;
@@ -108,7 +98,6 @@
         var searchQuery = title + (isSerial ? ' сезон 1' : (year ? ' ' + year : ''));
         var requestUrl = parserUrl + '/api/v2.0/indexers/all/results?apikey=' + apiKey + '&Query=' + encodeURIComponent(searchQuery);
 
-        // Специфичные параметры для ByLampa JacRed
         requestUrl += '&title=' + encodeURIComponent(title);
         if (origTitle) requestUrl += '&title_original=' + encodeURIComponent(origTitle);
         if (year) requestUrl += '&year=' + year;
@@ -121,12 +110,9 @@
             timeout: 15000,
             success: function (data) {
                 var results = data.Results || data || [];
-
-                // 1. Сначала ищем 1080p
                 var bestList = filterAndRank(results, 1080, isSerial);
                 var chosenQuality = '1080p';
 
-                // 2. Если 1080p нет — берем резервный 720p
                 if (!bestList.length) {
                     bestList = filterAndRank(results, 720, isSerial);
                     chosenQuality = '720p (резерв)';
@@ -160,24 +146,31 @@
         });
     }
 
+    function addButton(render, movie) {
+        if (!render || !movie || render.find('.view--auto-torrent').length) return;
+
+        // Ищем контейнер кнопок как в новом дизайне (full-start-new__buttons), так и в старом (full-start__buttons)
+        var buttonsContainer = render.find('.full-start-new__buttons, .full-start__buttons').first();
+        if (!buttonsContainer.length) return;
+
+        var btn = $('<div class="full-start__button selector view--auto-torrent" style="background: rgba(76, 175, 80, 0.35);">' +
+            '<svg viewBox="0 0 24 24" fill="currentColor" style="width:1.4em;height:1.4em;"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>' +
+            '<span>Авто 1080p</span>' +
+        '</div>');
+
+        btn.on('hover:enter click', function () {
+            searchAndPlay(movie);
+        });
+
+        buttonsContainer.prepend(btn);
+    }
+
     function startPlugin() {
         Lampa.Listener.follow('full', function (e) {
-            if (e.type === 'complite') {
+            if (e.type === 'complite' || e.type === 'complete') {
                 var render = e.object.activity.render();
                 var movie = e.data.movie;
-
-                if (render.find('.view--auto-torrent').length) return;
-
-                var btn = $('<div class="full-start__button selector view--auto-torrent" style="background: rgba(255,255,255,0.18);">' +
-                    '<svg viewBox="0 0 24 24" fill="currentColor" style="width:1.4em;height:1.4em;margin-right:0.5em;"><path d="M8 5v14l11-7z"/></svg>' +
-                    '<span>Смотреть сразу</span>' +
-                '</div>');
-
-                btn.on('hover:enter', function () {
-                    searchAndPlay(movie);
-                });
-
-                render.find('.full-start__buttons').prepend(btn);
+                addButton(render, movie);
             }
         });
     }
