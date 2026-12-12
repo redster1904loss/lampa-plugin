@@ -108,11 +108,23 @@
         var sizeGb = (bestSize / (1024 * 1024 * 1024)).toFixed(2);
         Lampa.Noty.show('Запуск [' + chosenQuality + ']: ' + sizeGb + ' ГБ | Сидов: ' + bestSeeds);
 
-        Lampa.Torrent.start({
-            title: bestTitle,
-            link: magnet,
-            poster: movie.poster_path ? Lampa.Api.img(movie.poster_path) : ''
-        }, movie);
+        var torrentElement = {
+            Title: bestTitle,
+            MagnetUri: magnet,
+            Link: magnet,
+            Size: bestSize,
+            Seeders: bestSeeds,
+            Tracker: best.Tracker || best.tracker || 'JacRed',
+            size: sizeGb + ' GB',
+            sid: bestSeeds,
+            pir: best.Peers || best.pir || 0
+        };
+
+        try {
+            Lampa.Torrent.start(torrentElement, movie);
+        } catch (err) {
+            Lampa.Noty.show('Ошибка запуска торрента: ' + err.message);
+        }
     }
 
     function searchAndPlay(movie) {
