@@ -9,16 +9,6 @@
         'tvshows', 'ams', 'collaps', 'субтитры'
     ];
 
-    function getParserUrl() {
-        var url = Lampa.Storage.field('jackett_url') || 'jac.red';
-        if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
-        return url.replace(/\/$/, '');
-    }
-
-    function getApiKey() {
-        return Lampa.Storage.field('jackett_key') || '';
-    }
-
     function hasRussianAudio(title) {
         var t = title.toLowerCase();
         if (/\b(eng|original|оригинал|no rus|без перевода)\b/.test(t) && !/\b(rus|рус|дубляж|mvo|dvo|avo)\b/.test(t)) {
@@ -52,9 +42,9 @@
         if (!results || !results.length) return [];
 
         var filtered = results.filter(function (item) {
-            var title = (item.Title || '').toLowerCase();
-            var size = item.Size || 0;
-            var seeders = item.Seeders || 0;
+            var title = (item.Title || item.title || '').toLowerCase();
+            var size = item.Size || item.size || 0;
+            var seeders = item.Seeders || item.sid || item.seeders || 0;
 
             if (size <= 0 || size > MAX_SIZE_BYTES) return false;
             if (seeders < 2) return false;
@@ -62,10 +52,10 @@
             if (!hasRussianAudio(title)) return false;
 
             if (targetQuality === 1080) {
-                var is1080 = /1080p|1080i|fhd|full\s?hd/.test(title) || item.Quality === 1080;
+                var is1080 = /1080p|1080i|fhd|full\s?hd/.test(title) || item.Quality === 1080 || item.quality === 1080;
                 if (!is1080) return false;
             } else if (targetQuality === 720) {
-                var is720 = /720p|\bhd\b|hdrip|web-dl\s?720/.test(title) || item.Quality === 720;
+                var is720 = /720p|\bhd\b|hdrip|web-dl\s?720/.test(title) || item.Quality === 720 || item.quality === 720;
                 if (!is720) return false;
             }
 
@@ -77,79 +67,87 @@
         });
 
         filtered.sort(function (a, b) {
-            var scoreA = getStudioScore(a.Title || '') + Math.min((a.Seeders || 0), 100) * 0.5;
-            var scoreB = getStudioScore(b.Title || '') + Math.min((b.Seeders || 0), 100) * 0.5;
+            var titleA = a.Title || a.title || '';
+            var titleB = b.Title || b.title || '';
+            var sidA = a.Seeders || a.sid || a.seeders || 0;
+            var sidB = b.Seeders || b.sid || b.seeders || 0;
+
+            var scoreA = getStudioScore(titleA) + Math.min(sidA, 100) * 0.5;
+            var scoreB = getStudioScore(titleB) + Math.min(sidB, 100) * 0.5;
             return scoreB - scoreA;
         });
 
         return filtered;
     }
 
+    function processResults(rawResults, movie, isSerial) {
+        var bestList = filterAndRank(rawResults, 1080, isSerial);
+        var chosenQuality = '1080p';
+
+        if (!bestList.length) {
+            bestList = filterAndRank(rawResults, 720, isSerial);
+            chosenQuality = '720p (резерв)';
+        }
+
+        if (!bestList.length) {
+            Lampa.Noty.show('Подходящих раздач (1080p/720p до 10 ГБ) не найдено');
+            return;
+        }
+
+        var best = bestList[0];
+        var magnet = best.MagnetUri || best.magnet || best.Link || best.link;
+        var bestTitle = best.Title || best.title || movie.title || movie.name || '';
+        var bestSize = best.Size || best.size || 0;
+        var bestSeeds = best.Seeders || best.sid || best.seeders || 0;
+
+        if (!magnet) {
+            Lampa.Noty.show('Ошибка: у раздачи нет magnet-ссылки');
+            return;
+        }
+
+        var sizeGb = (bestSize / (1024 * 1024 * 1024)).toFixed(2);
+        Lampa.Noty.show('Запуск [' + chosenQuality + ']: ' + sizeGb + ' ГБ | Сидов: ' + bestSeeds);
+
+        Lampa.Torrent.start({
+            title: bestTitle,
+            link: magnet,
+            poster: movie.poster_path ? Lampa.Api.img(movie.poster_path) : ''
+        }, movie);
+    }
+
     function searchAndPlay(movie) {
         var isSerial = Boolean(movie.name || movie.first_air_date || movie.number_of_seasons);
-        Lampa.Noty.show('Поиск: ' + (isSerial ? 'сериал' : 'фильм') + ' (1080p, рус. студия)...');
-
-        var parserUrl = getParserUrl();
-        var apiKey = getApiKey();
         var title = movie.title || movie.name || '';
         var origTitle = movie.original_title || movie.original_name || '';
         var year = (movie.release_date || movie.first_air_date || '').slice(0, 4);
-
         var searchQuery = title + (isSerial ? ' сезон 1' : (year ? ' ' + year : ''));
-        var requestUrl = parserUrl + '/api/v2.0/indexers/all/results?apikey=' + apiKey + '&Query=' + encodeURIComponent(searchQuery);
 
-        requestUrl += '&title=' + encodeURIComponent(title);
-        if (origTitle) requestUrl += '&title_original=' + encodeURIComponent(origTitle);
-        if (year) requestUrl += '&year=' + year;
-        if (isSerial) requestUrl += '&is_serial=1';
+        Lampa.Noty.show('Поиск лучшей раздачи (1080p, рус. студия)...');
 
-        $.ajax({
-            url: requestUrl,
-            type: 'GET',
-            dataType: 'json',
-            timeout: 15000,
-            success: function (data) {
-                var results = data.Results || data || [];
-                var bestList = filterAndRank(results, 1080, isSerial);
-                var chosenQuality = '1080p';
-
-                if (!bestList.length) {
-                    bestList = filterAndRank(results, 720, isSerial);
-                    chosenQuality = '720p (резерв)';
-                }
-
-                if (!bestList.length) {
-                    Lampa.Noty.show('Подходящих раздач (1080p/720p до 10 ГБ) не найдено');
+        // Используем встроенный парсер Lampa (который подхватывает ByLampa JacRed)
+        if (Lampa.Parser && typeof Lampa.Parser.get === 'function') {
+            Lampa.Parser.get({
+                search: searchQuery,
+                movie: movie,
+                page: 1
+            }, function (data) {
+                var results = (data && data.Results) ? data.Results : (Array.isArray(data) ? data : []);
+                if (!results.length) {
+                    Lampa.Noty.show('Парсер вернул пустой список');
                     return;
                 }
-
-                var best = bestList[0];
-                var magnet = best.MagnetUri || best.Link;
-
-                if (!magnet) {
-                    Lampa.Noty.show('Ошибка: у раздачи нет magnet-ссылки');
-                    return;
-                }
-
-                var sizeGb = (best.Size / (1024 * 1024 * 1024)).toFixed(2);
-                Lampa.Noty.show('Запуск [' + chosenQuality + ']: ' + sizeGb + ' ГБ | Сидов: ' + best.Seeders);
-
-                Lampa.Torrent.start({
-                    title: best.Title || title,
-                    link: magnet,
-                    poster: movie.poster_path ? Lampa.Api.img(movie.poster_path) : ''
-                }, movie);
-            },
-            error: function () {
-                Lampa.Noty.show('Ошибка ответа от ByLampa JacRed');
-            }
-        });
+                processResults(results, movie, isSerial);
+            }, function () {
+                Lampa.Noty.show('Ошибка встроенного парсера Lampa');
+            });
+        } else {
+            Lampa.Noty.show('Модуль Lampa.Parser не найден');
+        }
     }
 
     function addButton(render, movie) {
         if (!render || !movie || render.find('.view--auto-torrent').length) return;
 
-        // Ищем контейнер кнопок как в новом дизайне (full-start-new__buttons), так и в старом (full-start__buttons)
         var buttonsContainer = render.find('.full-start-new__buttons, .full-start__buttons').first();
         if (!buttonsContainer.length) return;
 
