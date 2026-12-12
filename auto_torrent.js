@@ -118,13 +118,11 @@
     function searchAndPlay(movie) {
         var isSerial = Boolean(movie.name || movie.first_air_date || movie.number_of_seasons);
         var title = movie.title || movie.name || '';
-        var origTitle = movie.original_title || movie.original_name || '';
         var year = (movie.release_date || movie.first_air_date || '').slice(0, 4);
         var searchQuery = title + (isSerial ? ' сезон 1' : (year ? ' ' + year : ''));
 
         Lampa.Noty.show('Поиск лучшей раздачи (1080p, рус. студия)...');
 
-        // Используем встроенный парсер Lampa (который подхватывает ByLampa JacRed)
         if (Lampa.Parser && typeof Lampa.Parser.get === 'function') {
             Lampa.Parser.get({
                 search: searchQuery,
